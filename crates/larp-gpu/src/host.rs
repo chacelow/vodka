@@ -1075,6 +1075,21 @@ pub(crate) fn submitting_now() -> String {
         now_us().saturating_sub(SUBMITTING[2].load(Ordering::Relaxed)) as f64 / 1000.0
     )
 }
+fn runtime_state_report() -> String {
+    let env = |name: &str| std::env::var(name).unwrap_or_else(|_| "unset".to_owned());
+    format!(
+        "; runtime state: {}; late={}; env DRED={} GPU_TIMING={} FRAME_GENERATION={} UPSCALER={} ASYNC_COMPUTE={} DEBUG={} SHADER_REPLACE={}",
+        submitting_now(),
+        late(),
+        env("LARP_D3D12_DRED"),
+        env("LARP_GPU_TIMING"),
+        env("LARP_FRAME_GENERATION"),
+        env("LARP_UPSCALER"),
+        env("LARP_ASYNC_COMPUTE"),
+        env("LARP_D3D12_DEBUG"),
+        env("LARP_SHADER_REPLACE"),
+    )
+}
 
 /// What was going on when the host device went: whether a submission was
 /// on the card, the pipeline creations running,
@@ -9094,12 +9109,13 @@ impl Host {
                     say_flights(&flights, "landing at the removal", 3, true);
                     let runs: Vec<&HostList> = flights.iter().flat_map(|f| f.order.iter().map(|&i| f.lists[i].host())).collect();
                     fail(format_args!(
-                        "host GPU device removed after {} submissions sent ahead of {} lists{}{}{}",
+                        "host GPU device removed after {} submissions sent ahead of {} lists{}{}{}{}",
                         flights.len(),
                         runs.len(),
                         self.removal_data(&runs),
                         last_notes(&runs),
                         crate::regions::state_report(),
+                        runtime_state_report(),
                     ));
                 }
                 let plans: Vec<&CardPlan> = flights.iter().filter_map(|f| f.card.as_ref()).collect();
@@ -10674,11 +10690,12 @@ impl Host {
                 tracing::error!("the submission at the removal, list {n} of {}: pipelines {pipelines:?}", runs.len());
             }
             fail(format_args!(
-                "host GPU device removed after a submission of {} lists{}{}{}",
+                "host GPU device removed after a submission of {} lists{}{}{}{}",
                 runs.len(),
                 self.removal_data(runs),
                 last_notes(runs),
                 crate::regions::state_report(),
+                runtime_state_report(),
             ));
         }
         submitting(3, runs.len());
@@ -15303,14 +15320,14 @@ impl Host {
     }
 }
 
-/// For adapters without device-removed data (the software one): the last
-/// commands each list of the failed submission noted (with
-/// `LARP_D3D12_DRED`).
+/// Every command each list noted before device removal (`LARP_D3D12_DRED`).
 fn last_notes(runs: &[&HostList]) -> String {
     let mut text = String::new();
     for (i, r) in runs.iter().enumerate() {
         let notes = r.notes.lock().unwrap_or_else(|e| e.into_inner());
-        for (n, _) in notes.iter().rev().take(6).rev() {
+        let pipelines = r.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        text.push_str(&format!("; list {i} of {}, of its {}: pipelines {pipelines:?}", runs.len(), notes.len()));
+        for (n, _) in notes.iter() {
             text.push_str(&format!("; list {i} of {}, of its {}: {n}", runs.len(), notes.len()));
         }
     }
