@@ -9094,11 +9094,12 @@ impl Host {
                     say_flights(&flights, "landing at the removal", 3, true);
                     let runs: Vec<&HostList> = flights.iter().flat_map(|f| f.order.iter().map(|&i| f.lists[i].host())).collect();
                     fail(format_args!(
-                        "host GPU device removed after {} submissions sent ahead of {} lists{}{}",
+                        "host GPU device removed after {} submissions sent ahead of {} lists{}{}{}",
                         flights.len(),
                         runs.len(),
                         self.removal_data(&runs),
-                        last_notes(&runs)
+                        last_notes(&runs),
+                        crate::regions::state_report(),
                     ));
                 }
                 let plans: Vec<&CardPlan> = flights.iter().filter_map(|f| f.card.as_ref()).collect();
@@ -10673,10 +10674,11 @@ impl Host {
                 tracing::error!("the submission at the removal, list {n} of {}: pipelines {pipelines:?}", runs.len());
             }
             fail(format_args!(
-                "host GPU device removed after a submission of {} lists{}{}",
+                "host GPU device removed after a submission of {} lists{}{}{}",
                 runs.len(),
                 self.removal_data(runs),
-                last_notes(runs)
+                last_notes(runs),
+                crate::regions::state_report(),
             ));
         }
         submitting(3, runs.len());

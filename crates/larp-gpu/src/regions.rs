@@ -1839,6 +1839,31 @@ pub(crate) fn log(frames: f64) {
     }
 }
 
+pub(crate) fn state_report() -> String {
+    let refused: Vec<String> = REFUSED
+        .iter()
+        .zip(REFUSED_WORDS)
+        .filter(|(n, _)| n.load(Relaxed) > 0)
+        .map(|(n, w)| format!("{} {w}", n.load(Relaxed)))
+        .collect();
+    let [copies, bytes, windows] = crate::shadow::owned_copies();
+    let [taken, taken_bytes] = taken_now();
+    let readers: Vec<String> = stale_readers()
+        .into_iter()
+        .take(12)
+        .map(|(at, n, b)| format!("{at} {n} reads {:.2} MB", b as f64 / 1e6))
+        .collect();
+    format!(
+        "; region state: refused [{}]; taken {taken} ({:.1} MB); owned copies {copies} ({:.1} MB), windows {windows}; \
+         stale {} reads ({:.2} MB); readers [{}]",
+        if refused.is_empty() { "none".to_owned() } else { refused.join("; ") },
+        taken_bytes as f64 / 1e6,
+        bytes as f64 / 1e6,
+        STALE[0].load(Relaxed),
+        STALE[1].load(Relaxed) as f64 / 1e6,
+        readers.join(", "),
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;
