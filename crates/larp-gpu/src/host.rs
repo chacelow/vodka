@@ -288,6 +288,34 @@ static RETIRED: Mutex<Vec<(u64, Retired)>> = Mutex::new(Vec::new());
 static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Submissions currently between entry to [`Host::submit`] and taking their
+/// [`STARTED`] number. Objects retired in that window must not be freed:
+/// the submission is preparing command lists that may name them, but it has
+/// not published a number for [`retire`] to wait on yet.
+static SUBMIT_ACTIVE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+struct ActiveSubmit;
+
+impl ActiveSubmit {
+    fn enter() -> Self {
+        SUBMIT_ACTIVE.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+
+    fn advance_started(self) -> u64 {
+        let number = STARTED.fetch_add(1, Ordering::SeqCst) + 1;
+        SUBMIT_ACTIVE.fetch_sub(1, Ordering::SeqCst);
+        std::mem::forget(self);
+        number
+    }
+}
+
+impl Drop for ActiveSubmit {
+    fn drop(&mut self) {
+        SUBMIT_ACTIVE.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Host submissions started so far, and the number up to which they have
 /// finished: what is noted at the first is read by no list the card may
 /// still run once the second has reached it.
@@ -959,15 +987,17 @@ pub(crate) fn shown_after_let_go(texture: &ID3D12Resource, slot: u32, by: &str) 
 pub(crate) fn retire<T: 'static>(object: T) {
     let Some(object) = sweepfree::capture(object) else { return };
     let started = started();
-    if started > finished() {
+    let active = SUBMIT_ACTIVE.load(Ordering::SeqCst);
+    if active != 0 || started > finished() {
+        let stamp = if active == 0 {
+            started
+        } else {
+            started.saturating_add(active)
+        };
         let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
-        // The last flight can finish between the first check and the lock.
-        // Its bury pass either sees this entry or already published FINISHED.
-        if started > finished() {
-            RETIREMENTS[1].fetch_add(1, Ordering::Relaxed);
-            retired.push((started, Retired(Box::new(object))));
-            return;
-        }
+        RETIREMENTS[1].fetch_add(1, Ordering::Relaxed);
+        retired.push((stamp, Retired(Box::new(object))));
+        return;
     }
     RETIREMENTS[0].fetch_add(1, Ordering::Relaxed);
     if crate::renderopt::release_held()
@@ -9948,6 +9978,7 @@ impl Host {
         unique: bool,
         submitted: Option<std::sync::MutexGuard<'a, [u64; 2]>>,
     ) -> Option<(std::sync::MutexGuard<'a, [u64; 2]>, Sent)> {
+        let _active = ActiveSubmit::enter();
         sendprep::begin();
         let queue = if late { queue } else { crate::queues::GRAPHICS };
         // Diagnostics, with the fed heap's check: the lists' host queue,
@@ -10030,7 +10061,7 @@ impl Host {
         crate::descriptor::make_waiting();
         // The title's freed view slots whose lists have finished go back to its pool.
         crate::slotfree::send();
-        let this_submission = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
+        let this_submission = _active.advance_started();
         // The graphics queue's work of this submission (its sends, and its
         // lists if they run there) goes behind a compute flight the title's
         // value waits before it wait for. Otherwise it waits for compute
